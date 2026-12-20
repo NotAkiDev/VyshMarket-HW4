@@ -1,0 +1,361 @@
+openapi: 3.0.3
+info:
+  title: ВышМаркет
+  version: 1.0.0
+  description: |
+    Во всех запросах укажите один и тот же `X-User-ID`. Для нового сценария выберите другой идентификатор.
+    Повторный POST создаёт новый заказ или ещё раз пополняет счёт.
+servers:
+  - url: /api/v1
+tags:
+  - name: Счёт
+  - name: Заказы
+paths:
+  /accounts:
+    post:
+      tags: [Счёт]
+      summary: Открыть счёт
+      operationId: createAccount
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      responses:
+        '201':
+          description: Счёт открыт
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+              example: {user_id: student-1, balance: 0}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: У пользователя уже есть счёт
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: account_exists}
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /accounts/top-up:
+    post:
+      tags: [Счёт]
+      summary: Пополнить счёт
+      operationId: topUp
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount]
+              properties:
+                amount:
+                  $ref: '#/components/schemas/Amount'
+            example: {amount: 50000}
+      responses:
+        '200':
+          description: Баланс после пополнения
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+              example: {user_id: student-1, balance: 50000}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NoAccount'
+        '409':
+          description: Баланс превысил бы предел int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: balance_overflow}
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMedia'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /accounts/balance:
+    get:
+      tags: [Счёт]
+      summary: Посмотреть баланс
+      operationId: getBalance
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      responses:
+        '200':
+          description: Текущий баланс в копейках
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+              example: {user_id: student-1, balance: 37500}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NoAccount'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /orders:
+    post:
+      tags: [Заказы]
+      summary: Создать заказ
+      description: |
+        Оплата начнётся асинхронно. Если счёта нет или денег недостаточно,
+        заказ получит статус CANCELLED и причину отказа в failure_reason.
+      operationId: createOrder
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount]
+              properties:
+                amount:
+                  $ref: '#/components/schemas/Amount'
+                description:
+                  type: string
+                  maxLength: 500
+                  default: ''
+            examples:
+              mug:
+                summary: Кружка за 125 рублей
+                value: {amount: 12500, description: Кружка ВышМаркет}
+              expensive:
+                summary: Заказ дороже первого пополнения
+                value: {amount: 60000, description: Термос}
+      responses:
+        '202':
+          description: Заказ сохранён и ожидает оплаты
+          headers:
+            Location:
+              description: Путь для проверки статуса
+              schema:
+                type: string
+                example: /api/v1/orders/adc22711-92b0-4964-8a5f-b610fbb4a368
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+              example:
+                id: adc22711-92b0-4964-8a5f-b610fbb4a368
+                user_id: student-1
+                amount: 12500
+                description: Кружка ВышМаркет
+                status: NEW
+                created_at: '2026-12-20T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMedia'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    get:
+      tags: [Заказы]
+      summary: Получить свои заказы
+      description: Сначала идут новые заказы. Для пользователя без заказов вернётся пустой массив.
+      operationId: listOrders
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+        - name: offset
+          in: query
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        '200':
+          description: Страница заказов
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /orders/{id}:
+    get:
+      tags: [Заказы]
+      summary: Проверить статус заказа
+      operationId: getOrder
+      parameters:
+        - $ref: '#/components/parameters/UserID'
+        - in: path
+          name: id
+          description: Идентификатор из ответа на POST /orders
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Заказ и его текущий статус
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+              examples:
+                paid:
+                  summary: Оплачен
+                  value:
+                    id: adc22711-92b0-4964-8a5f-b610fbb4a368
+                    user_id: student-1
+                    amount: 12500
+                    description: Кружка ВышМаркет
+                    status: FINISHED
+                    created_at: '2026-12-20T10:00:00Z'
+                declined:
+                  summary: Не хватило денег
+                  value:
+                    id: 8f451e53-69fc-4cae-97fa-66d3763c4a58
+                    user_id: student-1
+                    amount: 60000
+                    description: Термос
+                    status: CANCELLED
+                    failure_reason: INSUFFICIENT_FUNDS
+                    created_at: '2026-12-20T10:01:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: У пользователя нет заказа с таким ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example: {error: order_not_found}
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+components:
+  parameters:
+    UserID:
+      in: header
+      name: X-User-ID
+      description: Идентификатор пользователя
+      required: true
+      example: student-1
+      schema:
+        $ref: '#/components/schemas/UserID'
+  schemas:
+    UserID:
+      type: string
+      pattern: '^[A-Za-z0-9._-]{1,64}$'
+      example: student-1
+    Amount:
+      type: integer
+      format: int64
+      description: Сумма в копейках
+      minimum: 1
+      example: 12500
+    Account:
+      type: object
+      required: [user_id, balance]
+      properties:
+        user_id:
+          $ref: '#/components/schemas/UserID'
+        balance:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Баланс в копейках
+    Order:
+      type: object
+      required: [id, user_id, amount, description, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: adc22711-92b0-4964-8a5f-b610fbb4a368
+        user_id:
+          $ref: '#/components/schemas/UserID'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        description:
+          type: string
+          maxLength: 500
+          example: Кружка ВышМаркет
+        status:
+          type: string
+          enum: [NEW, FINISHED, CANCELLED]
+          example: FINISHED
+        failure_reason:
+          type: string
+          enum: [ACCOUNT_NOT_FOUND, INSUFFICIENT_FUNDS]
+          description: Присутствует только при CANCELLED
+        created_at:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+  responses:
+    BadRequest:
+      description: Проверьте X-User-ID, формат данных, сумму и параметры запроса
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: invalid_user_id}
+    NoAccount:
+      description: Счёт ещё не открыт
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: account_not_found}
+    TooLarge:
+      description: Тело запроса превышает 16 КиБ
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: body_too_large}
+    UnsupportedMedia:
+      description: Требуется Content-Type application/json
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: expected_json}
+    BadGateway:
+      description: Шлюзу не удалось связаться с сервисом
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: upstream_unavailable}
+    Unavailable:
+      description: База данных недоступна
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example: {error: service_unavailable}

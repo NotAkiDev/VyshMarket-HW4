@@ -1,0 +1,125 @@
+x-db: &db
+  image: postgres:16-alpine
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+x-service: &service
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+    interval: 3s
+    timeout: 3s
+    retries: 20
+
+services:
+  orders-db:
+    <<: *db
+    environment:
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: orders_local
+      POSTGRES_DB: orders
+    volumes:
+      - orders-data:/var/lib/postgresql/data
+
+  payments-db:
+    <<: *db
+    environment:
+      POSTGRES_USER: payments
+      POSTGRES_PASSWORD: payments_local
+      POSTGRES_DB: payments
+    volumes:
+      - payments-data:/var/lib/postgresql/data
+
+  nats:
+    image: nats:2.15.4-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    restart: unless-stopped
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  orders:
+    <<: *service
+    build:
+      context: .
+      args:
+        SERVICE: orders
+    environment:
+      DATABASE_URL: postgres://orders:orders_local@orders-db:5432/orders?sslmode=disable
+      NATS_URL: nats://nats:4222
+    depends_on:
+      orders-db:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+
+  payments:
+    <<: *service
+    build:
+      context: .
+      args:
+        SERVICE: payments
+    environment:
+      DATABASE_URL: postgres://payments:payments_local@payments-db:5432/payments?sslmode=disable
+      NATS_URL: nats://nats:4222
+    depends_on:
+      payments-db:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+
+  swagger:
+    image: swaggerapi/swagger-ui:v5.30.3
+    restart: unless-stopped
+    environment:
+      URL: /docs/openapi.yaml
+      VALIDATOR_URL: none
+      DISPLAY_REQUEST_DURATION: "true"
+    volumes:
+      - ./docs/openapi.yaml:/usr/share/nginx/html/openapi.yaml:ro
+
+  gateway:
+    <<: *service
+    build:
+      context: .
+      args:
+        SERVICE: gateway
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    environment:
+      ORDERS_URL: http://orders:8080
+      PAYMENTS_URL: http://payments:8080
+      SWAGGER_URL: http://swagger:8080
+    depends_on:
+      orders:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
+      swagger:
+        condition: service_started
+
+  tests:
+    profiles: [test]
+    build:
+      context: .
+      target: tests
+    environment:
+      TEST_BASE_URL: http://gateway:8080
+      TEST_DATABASE_URL: postgres://payments:payments_local@payments-db:5432/payments?sslmode=disable
+      TEST_NATS_URL: nats://nats:4222
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+volumes:
+  orders-data:
+  payments-data:
+  nats-data:
